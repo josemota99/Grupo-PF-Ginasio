@@ -1,7 +1,7 @@
 cabal-version:      2.4
 name:               ginasio
-version:            0.1.0.0
-synopsis:           Sistema de Gestão de Ginásio (Programação Funcional - Fase 1)
+version:            0.2.0.0
+synopsis:           Sistema de Gestão de Ginásio (Programação Funcional - Fase 2)
 build-type:         Simple
 
 common shared
@@ -13,8 +13,12 @@ library
     import:           shared
     hs-source-dirs:   src
     exposed-modules:  Model
+                      Util
+                      Validation
                       Domain
+                      Estatisticas
                       Format
+                      Relatorio
                       SampleData
 
 executable ginasio

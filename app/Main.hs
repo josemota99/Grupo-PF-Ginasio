@@ -1,65 +1,54 @@
--- | Demonstração da Fase 1: toda a lógica está em 'Domain'; aqui só há IO.
+-- | Demonstração da Fase 2.
+--
+-- Este é o único módulo com IO: toda a lógica está em 'Domain' e
+-- 'Estatisticas', e o texto é construído (de forma pura) em 'Relatorio'.
+-- Aqui apenas se escolhem os relatórios e se imprimem as linhas.
 module Main (main) where
 
 import System.IO (hSetEncoding, stdout, utf8)
 
-import Domain
-import Format
-import Model
+import Relatorio
 import SampleData
 
 main :: IO ()
 main = do
   hSetEncoding stdout utf8
-  let g = ginasioExemplo
+  let g                    = ginasioExemplo
+      (linhasLote, gFinal) = relatorioLote g operacoesExemplo
+  mapM_ imprimir
+    [ titulo "Validação dos dados"
+    , relatorioValidacao "Ginásio de exemplo" g
+    , relatorioValidacao "Ginásio inconsistente" ginasioInconsistente
 
-  titulo "Membros (ordenados por nome)"
-  mapM_ (putStrLn . descreverMembro) (ordenarPorNome (membros g))
+    , titulo "Membros (ordenados por nome)"
+    , relatorioMembros g
 
-  titulo "Estatísticas"
-  putStrLn ("Membros ativos:     " ++ show (contarMembrosAtivos (membros g)))
-  putStrLn ("Ativos no Premium:  " ++ show (contarPorPlano Premium (membros g)))
-  putStrLn ("Ativos no Standard: " ++ show (contarPorPlano Standard (membros g)))
-  putStrLn ("Ativos no Básico:   " ++ show (contarPorPlano Basico (membros g)))
+    , titulo "Estatísticas"
+    , relatorioContagens g
 
-  titulo "Aulas de segunda-feira"
-  mapM_ (putStrLn . descreverAula) (aulasDoDia Segunda (aulas g))
+    , titulo "Horário semanal"
+    , relatorioHorario g
 
-  titulo "Lotação da aula 1 (Spinning)"
-  putStrLn ("Inscritos: " ++ show (lugaresOcupados 1 (inscricoes g))
-            ++ " | Tem vaga? "
-            ++ maybe "aula inexistente" (simNao . (`temVaga` inscricoes g)) (procurarAula 1 (aulas g)))
+    , titulo "Ocupação"
+    , relatorioOcupacao g
 
-  titulo "Tentativas de inscrição"
-  tentar g 7 2  "Gabriela (Standard) em Yoga"
-  tentar g 5 1  "Eva em Spinning (aula cheia)"
-  tentar g 3 1  "Carla (Básico) em Spinning (plano não permite)"
-  tentar g 4 2  "Daniel (suspenso) em Yoga"
-  tentar g 1 99 "Ana numa aula que não existe"
+    , titulo "Tentativas de inscrição"
+    , relatorioTentativas g tentativasExemplo
 
-  titulo "Pagamentos de outubro de 2026"
-  putStrLn ("Receita recebida: " ++ formatarEuros (receitaDoMes 10 2026 (pagamentos g)))
-  putStrLn ("Receita prevista: " ++ formatarEuros (receitaPrevista (membros g)))
-  putStrLn "Membros em dívida:"
-  mapM_ (putStrLn . ("  " ++) . descreverMembro) (membrosEmDivida 10 2026 g)
+    , titulo "Pagamentos"
+    , relatorioPagamentos 10 2026 g
+    , [""]
+    , relatorioPagamentos 11 2026 g
 
-  titulo "Novo membro"
-  let g' = adicionarMembro "Inês Carvalho" Standard (Data 2026 11 7) g
-  putStrLn ("Último membro registado: "
-            ++ maybe "?" descreverMembro
-                 (procurarMembro (maiorIdMembro (membros g')) (membros g')))
+    , titulo "Lote de operações (aplicadas em sequência)"
+    , linhasLote
 
-simNao :: Bool -> String
-simNao True  = "sim"
-simNao False = "não"
-
-titulo :: String -> IO ()
-titulo t = putStrLn ("\n=== " ++ t ++ " ===")
-
-tentar :: Ginasio -> Id -> Id -> String -> IO ()
-tentar g m a descricao =
-  putStrLn (descricao ++ ": " ++ resultado)
+    , titulo "Depois do lote"
+    , relatorioHorario gFinal
+    , [""]
+    , relatorioPagamentos 10 2026 gFinal
+    , [""]
+    , relatorioValidacao "Ginásio final" gFinal
+    ]
   where
-    resultado = case inscrever m a g of
-      Just _  -> "inscrição aceite"
-      Nothing -> "recusada"
+    imprimir = mapM_ putStrLn

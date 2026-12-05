@@ -1,42 +1,67 @@
 -- | Regras de negócio do ginásio.
 --
--- Todas as funções deste módulo são /puras/ (sem IO). Na Fase 1 as listas
--- são percorridas com recursão explícita e pattern matching, para treinar
--- o raciocínio recursivo. Na Fase 2 muitas destas funções podem ser
--- reescritas com 'map', 'filter' e 'foldr'.
+-- Todas as funções deste módulo são /puras/ (sem IO).
+--
+-- Fase 2:
+--
+-- * as consultas sobre listas usam 'map', 'filter', 'any', folds e
+--   composição em vez de recursão explícita;
+-- * as pesquisas devolvem 'Maybe' (pode não existir) e as operações devolvem
+--   @Either Erro Ginasio@ (podem ser recusadas, e dizem porquê);
+-- * as operações encadeiam-se em blocos @do@ sobre 'Either': o primeiro
+--   'Left' interrompe a operação.
 module Domain
   ( -- * Planos
     precoMensal
   , planoPermite
-    -- * Membros
+    -- * Pesquisa
   , procurarMembro
-  , maiorIdMembro
-  , proximoIdMembro
-  , adicionarMembro
-  , atualizarEstado
-  , contarMembrosAtivos
-  , membrosDoPlano
-  , contarPorPlano
-  , ordenarPorNome
-    -- * Aulas
   , procurarAula
+  , procurarInstrutor
+  , obterMembro
+  , obterAula
+  , obterInstrutor
+  , proximoId
+    -- * Consultas sobre membros
+  , membrosAtivos
+  , membrosComEstado
+  , membrosDoPlano
+  , ordenarPorNome
+  , jaEraMembro
+    -- * Consultas sobre aulas e inscrições
   , aulasDoDia
   , aulasDaModalidade
-    -- * Inscrições
+  , aulasDoInstrutor
+  , aulasDoMembro
+  , inscritosNaAula
+  , horarioSemanal
   , lugaresOcupados
+  , lugaresLivres
   , temVaga
   , estaInscrito
-  , inscrever
-  , removerInscricao
-    -- * Pagamentos
-  , totalPagamentos
-  , receitaDoMes
+  , instrutorOcupado
+    -- * Consultas sobre pagamentos
   , temPagamento
-  , membrosEmDivida
-  , receitaPrevista
+    -- * Operações (podem falhar)
+  , adicionarMembro
+  , adicionarAula
+  , alterarEstado
+  , mudarPlano
+  , inscrever
+  , cancelarInscricao
+  , registarPagamento
+    -- * Aplicação de operações
+  , aplicar
+  , aplicarTodas
+  , aplicarLote
   ) where
 
+import Data.List (find)
+import Data.Maybe (mapMaybe)
+
 import Model
+import Util
+import Validation
 
 -- ---------------------------------------------------------------------------
 -- Planos
@@ -61,183 +86,226 @@ planoPermite Basico   Musculacao    = True
 planoPermite Basico   _             = False
 
 -- ---------------------------------------------------------------------------
--- Membros
+-- Pesquisa
 -- ---------------------------------------------------------------------------
 
--- | Procura um membro pelo identificador.
+-- | Pesquisa genérica por identificador: recebe a função que extrai o id.
+procurarPorId :: (a -> Id) -> Id -> [a] -> Maybe a
+procurarPorId campo i = find ((== i) . campo)
+
 procurarMembro :: Id -> [Membro] -> Maybe Membro
-procurarMembro _ [] = Nothing
-procurarMembro i (m : ms)
-  | membroId m == i = Just m
-  | otherwise       = procurarMembro i ms
+procurarMembro = procurarPorId membroId
 
--- | Maior identificador existente (0 se a lista for vazia).
-maiorIdMembro :: [Membro] -> Id
-maiorIdMembro []       = 0
-maiorIdMembro (m : ms) = max (membroId m) (maiorIdMembro ms)
+procurarAula :: Id -> [Aula] -> Maybe Aula
+procurarAula = procurarPorId aulaId
 
--- | Próximo identificador livre.
-proximoIdMembro :: [Membro] -> Id
-proximoIdMembro ms = maiorIdMembro ms + 1
+procurarInstrutor :: Id -> [Instrutor] -> Maybe Instrutor
+procurarInstrutor = procurarPorId instrutorId
 
--- | Regista um novo membro (ativo) com o próximo identificador livre.
-adicionarMembro :: String -> Plano -> Data -> Ginasio -> Ginasio
-adicionarMembro nome plano desde g =
-  g { membros = membros g ++ [novo] }
-  where
-    novo = Membro
-      { membroId     = proximoIdMembro (membros g)
-      , membroNome   = nome
-      , membroPlano  = plano
-      , membroEstado = Ativo
-      , membroDesde  = desde
-      }
+-- | Como 'procurarMembro', mas com o erro já preparado para uso em 'Either'.
+obterMembro :: Id -> Ginasio -> Either Erro Membro
+obterMembro i = maybeParaEither (MembroInexistente i) . procurarMembro i . membros
 
--- | Altera o estado de um membro. Se o identificador não existir, a lista
--- fica igual.
-atualizarEstado :: Id -> Estado -> [Membro] -> [Membro]
-atualizarEstado _ _ [] = []
-atualizarEstado i e (m : ms)
-  | membroId m == i = m { membroEstado = e } : ms
-  | otherwise       = m : atualizarEstado i e ms
+obterAula :: Id -> Ginasio -> Either Erro Aula
+obterAula i = maybeParaEither (AulaInexistente i) . procurarAula i . aulas
 
-contarMembrosAtivos :: [Membro] -> Int
-contarMembrosAtivos [] = 0
-contarMembrosAtivos (m : ms)
-  | membroEstado m == Ativo = 1 + contarMembrosAtivos ms
-  | otherwise               = contarMembrosAtivos ms
+obterInstrutor :: Id -> Ginasio -> Either Erro Instrutor
+obterInstrutor i = maybeParaEither (InstrutorInexistente i) . procurarInstrutor i . instrutores
+
+-- | Próximo identificador livre (maior id + 1; 1 se a lista for vazia).
+proximoId :: (a -> Id) -> [a] -> Id
+proximoId campo = (+ 1) . foldr (max . campo) 0
+
+-- ---------------------------------------------------------------------------
+-- Consultas sobre membros
+-- ---------------------------------------------------------------------------
+
+membrosComEstado :: Estado -> [Membro] -> [Membro]
+membrosComEstado e = filter ((== e) . membroEstado)
+
+membrosAtivos :: [Membro] -> [Membro]
+membrosAtivos = membrosComEstado Ativo
 
 -- | Membros ativos de um dado plano.
 membrosDoPlano :: Plano -> [Membro] -> [Membro]
-membrosDoPlano _ [] = []
-membrosDoPlano p (m : ms)
-  | membroPlano m == p && membroEstado m == Ativo = m : membrosDoPlano p ms
-  | otherwise                                     = membrosDoPlano p ms
+membrosDoPlano p = filter ((== p) . membroPlano) . membrosAtivos
 
--- | Número de membros ativos de um dado plano.
-contarPorPlano :: Plano -> [Membro] -> Int
-contarPorPlano p ms = contarLista (membrosDoPlano p ms)
-  where
-    contarLista []       = 0
-    contarLista (_ : xs) = 1 + contarLista xs
-
--- | Ordenação alfabética por nome (insertion sort recursivo).
+-- | Ordenação alfabética que ignora maiúsculas e acentos.
 ordenarPorNome :: [Membro] -> [Membro]
-ordenarPorNome []       = []
-ordenarPorNome (m : ms) = inserirPorNome m (ordenarPorNome ms)
+ordenarPorNome = ordenarPorChave (normalizarTexto . membroNome)
 
-inserirPorNome :: Membro -> [Membro] -> [Membro]
-inserirPorNome m [] = [m]
-inserirPorNome m (x : xs)
-  | membroNome m <= membroNome x = m : x : xs
-  | otherwise                    = x : inserirPorNome m xs
+-- | O membro já estava inscrito no ginásio no mês/ano indicado?
+-- (Pares comparam-se lexicograficamente: primeiro o ano, depois o mês.)
+jaEraMembro :: Int -> Int -> Membro -> Bool
+jaEraMembro mes ano m = (dataAno (membroDesde m), dataMes (membroDesde m)) <= (ano, mes)
 
 -- ---------------------------------------------------------------------------
--- Aulas
+-- Consultas sobre aulas e inscrições
 -- ---------------------------------------------------------------------------
 
-procurarAula :: Id -> [Aula] -> Maybe Aula
-procurarAula _ [] = Nothing
-procurarAula i (a : as)
-  | aulaId a == i = Just a
-  | otherwise     = procurarAula i as
-
+-- | Aulas de um dia, por ordem de hora.
 aulasDoDia :: DiaSemana -> [Aula] -> [Aula]
-aulasDoDia _ [] = []
-aulasDoDia d (a : as)
-  | aulaDia a == d = a : aulasDoDia d as
-  | otherwise      = aulasDoDia d as
+aulasDoDia d = ordenarPorChave aulaHora . filter ((== d) . aulaDia)
 
 aulasDaModalidade :: Modalidade -> [Aula] -> [Aula]
-aulasDaModalidade _ [] = []
-aulasDaModalidade m (a : as)
-  | aulaModalidade a == m = a : aulasDaModalidade m as
-  | otherwise             = aulasDaModalidade m as
+aulasDaModalidade m = filter ((== m) . aulaModalidade)
 
--- ---------------------------------------------------------------------------
--- Inscrições
--- ---------------------------------------------------------------------------
+aulasDoInstrutor :: Id -> [Aula] -> [Aula]
+aulasDoInstrutor i = filter ((== i) . aulaInstrutor)
+
+-- | Aulas em que um membro está inscrito.
+aulasDoMembro :: Id -> Ginasio -> [Aula]
+aulasDoMembro m g =
+  mapMaybe ((`procurarAula` aulas g) . inscAula)
+    . filter ((== m) . inscMembro)
+    $ inscricoes g
+
+-- | Membros inscritos numa aula.
+inscritosNaAula :: Id -> Ginasio -> [Membro]
+inscritosNaAula a g =
+  mapMaybe ((`procurarMembro` membros g) . inscMembro)
+    . filter ((== a) . inscAula)
+    $ inscricoes g
+
+-- | Horário da semana: só os dias que têm aulas, cada um ordenado por hora.
+horarioSemanal :: [Aula] -> [(DiaSemana, [Aula])]
+horarioSemanal as =
+  filter (not . null . snd) (map (\d -> (d, aulasDoDia d as)) [minBound .. maxBound])
 
 -- | Número de inscritos numa aula.
 lugaresOcupados :: Id -> [Inscricao] -> Int
-lugaresOcupados _ [] = 0
-lugaresOcupados a (i : is)
-  | inscAula i == a = 1 + lugaresOcupados a is
-  | otherwise       = lugaresOcupados a is
+lugaresOcupados a = contarSe ((== a) . inscAula)
+
+lugaresLivres :: Aula -> [Inscricao] -> Int
+lugaresLivres a is = aulaCapacidade a - lugaresOcupados (aulaId a) is
 
 temVaga :: Aula -> [Inscricao] -> Bool
-temVaga a is = lugaresOcupados (aulaId a) is < aulaCapacidade a
+temVaga a = (> 0) . lugaresLivres a
 
 estaInscrito :: Id -> Id -> [Inscricao] -> Bool
-estaInscrito _ _ [] = False
-estaInscrito m a (i : is)
-  | inscMembro i == m && inscAula i == a = True
-  | otherwise                            = estaInscrito m a is
+estaInscrito m a = any (\i -> inscMembro i == m && inscAula i == a)
 
--- | Inscreve um membro numa aula.
---
--- Devolve 'Nothing' se alguma regra falhar: membro ou aula inexistentes,
--- membro não ativo, plano sem acesso à modalidade, inscrição repetida ou
--- aula cheia. (Na Fase 2 pode devolver um 'Either' com o motivo do erro.)
-inscrever :: Id -> Id -> Ginasio -> Maybe Ginasio
-inscrever idM idA g =
-  case (procurarMembro idM (membros g), procurarAula idA (aulas g)) of
-    (Just m, Just a)
-      | membroEstado m == Ativo
-      , planoPermite (membroPlano m) (aulaModalidade a)
-      , not (estaInscrito idM idA (inscricoes g))
-      , temVaga a (inscricoes g)
-        -> Just g { inscricoes = Inscricao idM idA : inscricoes g }
-    _ -> Nothing
-
--- | Remove a inscrição de um membro numa aula (se existir).
-removerInscricao :: Id -> Id -> [Inscricao] -> [Inscricao]
-removerInscricao _ _ [] = []
-removerInscricao m a (i : is)
-  | inscMembro i == m && inscAula i == a = is
-  | otherwise                            = i : removerInscricao m a is
+-- | O instrutor já tem uma aula nesse dia e hora?
+instrutorOcupado :: Id -> DiaSemana -> Int -> [Aula] -> Bool
+instrutorOcupado i d h = any (\a -> aulaDia a == d && aulaHora a == h) . aulasDoInstrutor i
 
 -- ---------------------------------------------------------------------------
--- Pagamentos
+-- Consultas sobre pagamentos
 -- ---------------------------------------------------------------------------
-
-totalPagamentos :: [Pagamento] -> Centimos
-totalPagamentos []       = 0
-totalPagamentos (p : ps) = pagValor p + totalPagamentos ps
-
--- | Total recebido num determinado mês/ano.
-receitaDoMes :: Int -> Int -> [Pagamento] -> Centimos
-receitaDoMes _ _ [] = 0
-receitaDoMes mes ano (p : ps)
-  | pagMes p == mes && pagAno p == ano = pagValor p + receitaDoMes mes ano ps
-  | otherwise                          = receitaDoMes mes ano ps
 
 -- | O membro já pagou a mensalidade desse mês/ano?
 temPagamento :: Id -> Int -> Int -> [Pagamento] -> Bool
-temPagamento _ _ _ [] = False
-temPagamento m mes ano (p : ps)
-  | pagMembro p == m && pagMes p == mes && pagAno p == ano = True
-  | otherwise = temPagamento m mes ano ps
+temPagamento m mes ano = any (\p -> pagMembro p == m && pagMes p == mes && pagAno p == ano)
 
--- | Membros ativos que já eram membros nesse mês e ainda não pagaram.
-membrosEmDivida :: Int -> Int -> Ginasio -> [Membro]
-membrosEmDivida mes ano g = emDivida (membros g)
+-- ---------------------------------------------------------------------------
+-- Operações
+-- ---------------------------------------------------------------------------
+
+-- | Regista um novo membro (ativo) com o próximo identificador livre.
+adicionarMembro :: String -> Plano -> Data -> Ginasio -> Either Erro Ginasio
+adicionarMembro nome plano desde g = do
+  nomeOk  <- validarNome nome
+  dataOk  <- validarData desde
+  let novo = Membro (proximoId membroId (membros g)) nomeOk plano Ativo dataOk
+  return g { membros = membros g ++ [novo] }
+
+-- | Cria uma aula. O instrutor tem de existir, ter essa especialidade e não
+-- ter outra aula no mesmo dia e hora.
+adicionarAula :: Modalidade -> Id -> DiaSemana -> Int -> Int -> Ginasio -> Either Erro Ginasio
+adicionarAula modal idI dia hora capacidade g = do
+  instrutor <- obterInstrutor idI g
+  horaOk    <- validarHora hora
+  capOk     <- validarCapacidade capacidade
+  exigir (modal `elem` instrutorEspecialidades instrutor) (InstrutorSemEspecialidade idI modal)
+  exigir (not (instrutorOcupado idI dia horaOk (aulas g))) (ConflitoHorario idI dia horaOk)
+  let nova = Aula (proximoId aulaId (aulas g)) modal idI dia horaOk capOk
+  return g { aulas = aulas g ++ [nova] }
+
+-- | Altera o estado de um membro. Se deixar de estar ativo, perde as
+-- inscrições nas aulas (os lugares ficam livres para outros).
+alterarEstado :: Id -> Estado -> Ginasio -> Either Erro Ginasio
+alterarEstado idM e g = do
+  m <- obterMembro idM g
+  exigir (membroEstado m /= e) (EstadoInalterado idM e)
+  let inscricoes'
+        | e == Ativo = inscricoes g
+        | otherwise  = filter ((/= idM) . inscMembro) (inscricoes g)
+  return g { membros    = atualizarSe ((== idM) . membroId) (\x -> x { membroEstado = e }) (membros g)
+           , inscricoes = inscricoes' }
+
+-- | Muda o plano de um membro. As inscrições em aulas a que o novo plano não
+-- dá acesso são removidas.
+mudarPlano :: Id -> Plano -> Ginasio -> Either Erro Ginasio
+mudarPlano idM p g = do
+  m <- obterMembro idM g
+  exigir (membroPlano m /= p) (PlanoInalterado idM p)
+  let continuaPermitida i =
+        inscMembro i /= idM
+          || maybe False (planoPermite p . aulaModalidade) (procurarAula (inscAula i) (aulas g))
+  return g { membros    = atualizarSe ((== idM) . membroId) (\x -> x { membroPlano = p }) (membros g)
+           , inscricoes = filter continuaPermitida (inscricoes g) }
+
+-- | Inscreve um membro numa aula. Em caso de recusa, o 'Left' diz o motivo.
+inscrever :: Id -> Id -> Ginasio -> Either Erro Ginasio
+inscrever idM idA g = do
+  m <- obterMembro idM g
+  a <- obterAula idA g
+  exigir (membroEstado m == Ativo) (MembroNaoAtivo idM (membroEstado m))
+  exigir (planoPermite (membroPlano m) (aulaModalidade a))
+         (PlanoSemAcesso (membroPlano m) (aulaModalidade a))
+  exigir (not (estaInscrito idM idA (inscricoes g))) (JaInscrito idM idA)
+  exigir (temVaga a (inscricoes g)) (AulaCheia idA)
+  return g { inscricoes = inscricoes g ++ [Inscricao idM idA] }
+
+-- | Remove a inscrição de um membro numa aula.
+cancelarInscricao :: Id -> Id -> Ginasio -> Either Erro Ginasio
+cancelarInscricao idM idA g = do
+  _ <- obterMembro idM g
+  _ <- obterAula idA g
+  exigir (estaInscrito idM idA (inscricoes g)) (NaoInscrito idM idA)
+  let mesma i = inscMembro i == idM && inscAula i == idA
+  return g { inscricoes = filter (not . mesma) (inscricoes g) }
+
+-- | Regista o pagamento da mensalidade de um mês. O valor é calculado a
+-- partir do plano (não é possível pagar "a menos"). Não se aceitam
+-- pagamentos repetidos nem de meses anteriores à inscrição.
+registarPagamento :: Id -> Int -> Int -> Ginasio -> Either Erro Ginasio
+registarPagamento idM mes ano g = do
+  m     <- obterMembro idM g
+  mesOk <- validarMes mes
+  exigir (jaEraMembro mesOk ano m) (PagamentoAntesDaInscricao idM mesOk ano)
+  exigir (not (temPagamento idM mesOk ano (pagamentos g))) (PagamentoDuplicado idM mesOk ano)
+  let novo = Pagamento idM mesOk ano (precoMensal (membroPlano m))
+  return g { pagamentos = pagamentos g ++ [novo] }
+
+-- ---------------------------------------------------------------------------
+-- Aplicação de operações
+-- ---------------------------------------------------------------------------
+
+-- | Traduz uma 'Operacao' (dados) na função que a executa.
+aplicar :: Operacao -> Ginasio -> Either Erro Ginasio
+aplicar (NovoMembro nome plano desde)     = adicionarMembro nome plano desde
+aplicar (NovaAula modal idI dia hora cap) = adicionarAula modal idI dia hora cap
+aplicar (AlterarEstado idM e)             = alterarEstado idM e
+aplicar (MudarPlano idM p)                = mudarPlano idM p
+aplicar (Inscrever idM idA)               = inscrever idM idA
+aplicar (CancelarInscricao idM idA)       = cancelarInscricao idM idA
+aplicar (RegistarPagamento idM mes ano)   = registarPagamento idM mes ano
+
+-- | Aplica todas as operações por ordem, como uma transação: se alguma
+-- falhar, o resultado é esse erro e nenhuma alteração é mantida.
+--
+-- É um fold com '>>=': @Right g >>= op1 >>= op2 >>= ...@
+aplicarTodas :: [Operacao] -> Ginasio -> Either Erro Ginasio
+aplicarTodas ops g = foldl (>>=) (Right g) (map aplicar ops)
+
+-- | Aplica as operações por ordem, ignorando as que falham. Devolve o
+-- ginásio final e o resultado de cada operação (para relatório).
+aplicarLote :: [Operacao] -> Ginasio -> (Ginasio, [(Operacao, Either Erro ())])
+aplicarLote ops g0 = (gFinal, reverse resultados)
   where
-    emDivida [] = []
-    emDivida (m : ms)
-      | membroEstado m == Ativo
-        && jaEraMembro m
-        && not (temPagamento (membroId m) mes ano (pagamentos g))
-          = m : emDivida ms
-      | otherwise = emDivida ms
+    (gFinal, resultados) = foldl passo (g0, []) ops
 
-    -- Comparar (ano, mês) como pares: a ordem é lexicográfica.
-    jaEraMembro m =
-      (dataAno (membroDesde m), dataMes (membroDesde m)) <= (ano, mes)
-
--- | Receita mensal esperada: soma das mensalidades dos membros ativos.
-receitaPrevista :: [Membro] -> Centimos
-receitaPrevista [] = 0
-receitaPrevista (m : ms)
-  | membroEstado m == Ativo = precoMensal (membroPlano m) + receitaPrevista ms
-  | otherwise               = receitaPrevista ms
+    passo (g, rs) op = case aplicar op g of
+      Left e   -> (g,  (op, Left e)   : rs)
+      Right g' -> (g', (op, Right ()) : rs)
