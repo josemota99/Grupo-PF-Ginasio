@@ -41,8 +41,7 @@ Sistema de gestão de um ginásio que permite:
 
 ## Requisitos
 
-- [GHC](https://www.haskell.org/ghc/) 9.4 ou superior e [cabal-install](https://www.haskell.org/cabal/) 3.8 ou superior
-  (a forma mais simples de instalar é o [GHCup](https://www.haskell.org/ghcup/)).
+- [GHC](https://www.haskell.org/ghc/) 9.4 ou superior e [cabal-install](https://www.haskell.org/cabal/) 3.8 ou superior.
 - Não são usadas bibliotecas externas: apenas `base`.
 
 ## Compilar, executar e testar
